@@ -34,6 +34,8 @@ Version 3.2.0 replaces the earlier `X-GU-Site-Domain` header with a per-site **c
 
 Version 3.3.0 detects `is_private` on a successful response and generates the key proactively, instead of waiting for a 403. This lets a site identify itself for approval before enforcement.
 
+The client key's SHA-256 fingerprint is displayed on Dashboard → Updates (and the plugins/themes screens) so the update-server administrator can verify a pending Lite Clients request before approving it. The server shows the same fingerprint on its **Lite Clients** tab; the client label is self-reported, so compare the fingerprints before approving.
+
 ## Installation
 
 Add via composer. `composer require afragen/git-updater-lite:^3`

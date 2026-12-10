@@ -508,6 +508,33 @@ class Lite_RunTest extends GitUpdater_UnitTestCase {
 	}
 
 	/**
+	 * Tests that an unknown (null) is_private response keeps the existing
+	 * private state and key instead of unmarking the slug.
+	 */
+	public function test_should_keep_private_state_when_privacy_unknown() {
+		$GLOBALS['pagenow'] = 'update-core.php';
+		$this->reset_lite_state();
+		update_site_option( 'git_updater_lite_private_slugs', array( 'my-plugin' ) );
+		update_site_option( 'git_updater_lite_client_key', 'existing-key' );
+
+		$this->filter_http_request(
+			'https://my-plugin.com',
+			array(
+				'body'     => $this->api_response_body( null ),
+				'response' => array( 'code' => 200 ),
+			)
+		);
+
+		( new \Fragen\Git_Updater\Lite( $this->test_files['plugin'] ) )->run();
+
+		$this->assertContains( 'my-plugin', (array) get_site_option( 'git_updater_lite_private_slugs', array() ) );
+		$this->assertSame( 'existing-key', (string) get_site_option( 'git_updater_lite_client_key', '' ) );
+		$this->assertNotFalse( get_site_transient( 'git-updater-lite_my-plugin/my-plugin.php' ) );
+
+		$this->reset_lite_state();
+	}
+
+	/**
 	 * Tests that a cached private response is marked/keyed and the stale
 	 * transient is deleted so the next run presents the key.
 	 */

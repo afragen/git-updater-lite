@@ -75,6 +75,12 @@ if ( ! class_exists( 'Fragen\\Git_Updater\\Lite' ) ) {
 			);
 			$this->local_version = $file_data['Version'];
 			$this->update_server = $this->check_update_uri( $file_data['UpdateURI'] );
+
+			// Surface the private-package key fingerprint on update screens so
+			// the update-server admin can verify a pending Lite Clients request.
+			if ( is_admin() && ! has_action( 'admin_notices', array( __CLASS__, 'render_client_key_fingerprint_notice' ) ) ) {
+				add_action( 'admin_notices', array( __CLASS__, 'render_client_key_fingerprint_notice' ) );
+			}
 		}
 
 		/**
@@ -522,14 +528,13 @@ if ( ! class_exists( 'Fragen\\Git_Updater\\Lite' ) ) {
 		}
 
 		/**
-		 * Client key for private-package access.
+		 * Resolve the client key from the constant, filter, or stored option.
 		 *
-		 * A constant or filter can pre-set the key; otherwise the locally stored
-		 * (self-generated) key is returned, or an empty string when none exists yet.
+		 * Static so the admin notice and the update flow read the same value.
 		 *
 		 * @return string
 		 */
-		private function get_client_key(): string {
+		private static function resolve_client_key(): string {
 			if ( defined( 'GIT_UPDATER_LITE_CLIENT_KEY' ) ) {
 				return sanitize_text_field( (string) GIT_UPDATER_LITE_CLIENT_KEY );
 			}
@@ -545,6 +550,62 @@ if ( ! class_exists( 'Fragen\\Git_Updater\\Lite' ) ) {
 			}
 
 			return sanitize_text_field( (string) get_site_option( 'git_updater_lite_client_key', '' ) );
+		}
+
+		/**
+		 * Client key for private-package access.
+		 *
+		 * A constant or filter can pre-set the key; otherwise the locally stored
+		 * (self-generated) key is returned, or an empty string when none exists yet.
+		 *
+		 * @return string
+		 */
+		private function get_client_key(): string {
+			return self::resolve_client_key();
+		}
+
+		/**
+		 * SHA-256 fingerprint of this site's client key.
+		 *
+		 * The update server stores and displays the same hash, so an administrator
+		 * can verify a pending request out of band before approving it.
+		 *
+		 * @return string Empty when no client key exists.
+		 */
+		public function get_client_key_fingerprint(): string {
+			$key = $this->get_client_key();
+
+			return '' === $key ? '' : hash( 'sha256', $key );
+		}
+
+		/**
+		 * Render the private-package key fingerprint on update screens.
+		 *
+		 * Lets the update-server administrator verify a pending Lite Clients
+		 * request out of band before approving it.
+		 *
+		 * @return void
+		 */
+		public static function render_client_key_fingerprint_notice(): void {
+			if ( ! current_user_can( 'manage_options' ) ) {
+				return;
+			}
+
+			$key = self::resolve_client_key();
+			if ( '' === $key ) {
+				return;
+			}
+
+			$screen = function_exists( 'get_current_screen' ) ? get_current_screen() : null;
+			if ( ! $screen || ! in_array( $screen->id, array( 'update-core', 'plugins', 'themes' ), true ) ) {
+				return;
+			}
+
+			printf(
+				'<div class="notice notice-info"><p>%s<br><code>%s</code></p></div>',
+				esc_html__( 'Git Updater Lite: share this private-package key fingerprint with the package author so they can verify and approve this site:', 'git-updater-lite' ),
+				esc_html( hash( 'sha256', $key ) )
+			);
 		}
 
 		/**
@@ -575,6 +636,12 @@ if ( ! class_exists( 'Fragen\\Git_Updater\\Lite' ) ) {
 		 */
 		private function maybe_mark_private_from_api_data(): bool {
 			if ( ! property_exists( $this->api_data, 'is_private' ) ) {
+				return false;
+			}
+
+			// Unknown privacy (null) must not clear a previously learned private
+			// state; the server is failing closed and will keep requiring the key.
+			if ( null === $this->api_data->is_private ) {
 				return false;
 			}
 
