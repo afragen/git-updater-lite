@@ -52,6 +52,20 @@ if ( ! class_exists( 'Fragen\\Git_Updater\\Lite' ) ) {
 		// phpcs:enable
 
 		/**
+		 * User meta key marking the fingerprint notice as dismissed.
+		 *
+		 * @var string
+		 */
+		private const FINGERPRINT_NOTICE_DISMISSED_META = 'git_updater_lite_fingerprint_notice_dismissed';
+
+		/**
+		 * Whether the fingerprint notice was rendered this request.
+		 *
+		 * @var bool
+		 */
+		protected static $fingerprint_notice_rendered = false;
+
+		/**
 		 * Constructor.
 		 *
 		 * @param string $file_path File path of plugin/theme.
@@ -80,6 +94,8 @@ if ( ! class_exists( 'Fragen\\Git_Updater\\Lite' ) ) {
 			// the update-server admin can verify a pending Lite Clients request.
 			if ( is_admin() && ! has_action( 'admin_notices', array( __CLASS__, 'render_client_key_fingerprint_notice' ) ) ) {
 				add_action( 'admin_notices', array( __CLASS__, 'render_client_key_fingerprint_notice' ) );
+				add_action( 'admin_print_footer_scripts', array( __CLASS__, 'render_client_key_fingerprint_notice_script' ) );
+				add_action( 'wp_ajax_git_updater_lite_dismiss_fingerprint_notice', array( __CLASS__, 'dismiss_client_key_fingerprint_notice' ) );
 			}
 		}
 
@@ -579,15 +595,29 @@ if ( ! class_exists( 'Fragen\\Git_Updater\\Lite' ) ) {
 		}
 
 		/**
+		 * Whether the current user has permanently dismissed the fingerprint notice.
+		 *
+		 * @return bool
+		 */
+		private static function is_fingerprint_notice_dismissed(): bool {
+			return (bool) get_user_meta( get_current_user_id(), self::FINGERPRINT_NOTICE_DISMISSED_META, true );
+		}
+
+		/**
 		 * Render the private-package key fingerprint on update screens.
 		 *
 		 * Lets the update-server administrator verify a pending Lite Clients
-		 * request out of band before approving it.
+		 * request out of band before approving it. The notice is dismissible
+		 * per user; the dismissal is stored in user meta so it persists.
 		 *
 		 * @return void
 		 */
 		public static function render_client_key_fingerprint_notice(): void {
 			if ( ! current_user_can( 'manage_options' ) ) {
+				return;
+			}
+
+			if ( self::is_fingerprint_notice_dismissed() ) {
 				return;
 			}
 
@@ -601,11 +631,76 @@ if ( ! class_exists( 'Fragen\\Git_Updater\\Lite' ) ) {
 				return;
 			}
 
+			self::$fingerprint_notice_rendered = true;
+
 			printf(
-				'<div class="notice notice-info"><p>%s<br><code>%s</code></p></div>',
+				'<div class="notice notice-info is-dismissible" data-git-updater-lite-fingerprint-notice><p>%s<br><code>%s</code></p></div>',
 				esc_html__( 'Git Updater Lite: share this private-package key fingerprint with the package author so they can verify and approve this site:', 'git-updater-lite' ),
 				esc_html( hash( 'sha256', $key ) )
 			);
+		}
+
+		/**
+		 * Print the script that persists fingerprint notice dismissal.
+		 *
+		 * Only runs when the notice rendered this request. Clicking the
+		 * notice's dismiss button POSTs to the
+		 * git_updater_lite_dismiss_fingerprint_notice AJAX action, which
+		 * stores a user meta flag so the notice stays dismissed.
+		 *
+		 * @return void
+		 */
+		public static function render_client_key_fingerprint_notice_script(): void {
+			if ( ! self::$fingerprint_notice_rendered || ! current_user_can( 'manage_options' ) ) {
+				return;
+			}
+
+			$nonce = wp_create_nonce( 'git_updater_lite_dismiss_fingerprint_notice' );
+			?>
+			<script>
+			(function () {
+				document.addEventListener('click', function (event) {
+					var notice = event.target.closest('[data-git-updater-lite-fingerprint-notice]');
+					if (!notice || !event.target.closest('.notice-dismiss')) {
+						return;
+					}
+					var body = new URLSearchParams({
+						action: 'git_updater_lite_dismiss_fingerprint_notice',
+						nonce: <?php echo wp_json_encode( $nonce ); ?>
+					});
+					fetch(<?php echo wp_json_encode( admin_url( 'admin-ajax.php' ) ); ?>, {
+						method: 'POST',
+						credentials: 'same-origin',
+						body: body
+					});
+				});
+			})();
+			</script>
+			<?php
+		}
+
+		/**
+		 * AJAX handler: permanently dismiss the fingerprint notice for the current user.
+		 *
+		 * Requires the manage_options capability and a valid nonce. Stores a
+		 * persistent user meta flag so the notice never reappears for this user.
+		 *
+		 * @return void
+		 */
+		public static function dismiss_client_key_fingerprint_notice(): void {
+			if ( ! current_user_can( 'manage_options' ) ) {
+				wp_send_json_error( array( 'message' => 'Forbidden.' ), 403 );
+			}
+
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce verified explicitly below.
+			$nonce = isset( $_POST['nonce'] ) ? sanitize_text_field( wp_unslash( $_POST['nonce'] ) ) : '';
+			if ( ! wp_verify_nonce( $nonce, 'git_updater_lite_dismiss_fingerprint_notice' ) ) {
+				wp_send_json_error( array( 'message' => 'Invalid nonce.' ), 403 );
+			}
+
+			update_user_meta( get_current_user_id(), self::FINGERPRINT_NOTICE_DISMISSED_META, '1' );
+
+			wp_send_json_success( array( 'dismissed' => true ) );
 		}
 
 		/**

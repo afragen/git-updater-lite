@@ -10,6 +10,7 @@
  *
  * @covers \Fragen\Git_Updater\Lite::get_client_key_fingerprint
  * @covers \Fragen\Git_Updater\Lite::render_client_key_fingerprint_notice
+ * @covers \Fragen\Git_Updater\Lite::dismiss_client_key_fingerprint_notice
  */
 class Lite_FingerprintTest extends GitUpdater_UnitTestCase {
 	/**
@@ -19,6 +20,11 @@ class Lite_FingerprintTest extends GitUpdater_UnitTestCase {
 		delete_site_option( 'git_updater_lite_client_key' );
 		delete_site_option( 'git_updater_lite_private_slugs' );
 		remove_all_filters( 'git_updater_lite_client_key' );
+		remove_all_filters( 'wp_die_handler' );
+		remove_all_filters( 'wp_die_ajax_handler' );
+		remove_all_filters( 'wp_die_json_handler' );
+		remove_all_filters( 'wp_doing_ajax' );
+		unset( $_POST['nonce'] );
 		wp_set_current_user( 0 );
 
 		parent::tear_down();
@@ -147,5 +153,122 @@ class Lite_FingerprintTest extends GitUpdater_UnitTestCase {
 		$output = ob_get_clean();
 
 		$this->assertSame( '', $output );
+	}
+
+	/**
+	 * Tests that the notice carries the core dismissible markup.
+	 */
+	public function test_notice_is_dismissible() {
+		update_site_option( 'git_updater_lite_client_key', 'test-key' );
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
+		set_current_screen( 'update-core' );
+
+		ob_start();
+		\Fragen\Git_Updater\Lite::render_client_key_fingerprint_notice();
+		$output = ob_get_clean();
+
+		$this->assertStringContainsString( 'is-dismissible', $output );
+		$this->assertStringContainsString( 'data-git-updater-lite-fingerprint-notice', $output );
+	}
+
+	/**
+	 * Tests that the notice stays hidden once the user has dismissed it.
+	 */
+	public function test_notice_hidden_when_dismissed() {
+		update_site_option( 'git_updater_lite_client_key', 'test-key' );
+		$user = self::factory()->user->create( array( 'role' => 'administrator' ) );
+		wp_set_current_user( $user );
+		update_user_meta( $user, 'git_updater_lite_fingerprint_notice_dismissed', '1' );
+		set_current_screen( 'update-core' );
+
+		ob_start();
+		\Fragen\Git_Updater\Lite::render_client_key_fingerprint_notice();
+		$output = ob_get_clean();
+
+		$this->assertSame( '', $output );
+	}
+
+	/**
+	 * Tests that the AJAX handler persists the dismissal for the current user.
+	 */
+	public function test_dismiss_handler_stores_user_meta() {
+		$user = self::factory()->user->create( array( 'role' => 'administrator' ) );
+		wp_set_current_user( $user );
+		$_POST['nonce'] = wp_create_nonce( 'git_updater_lite_dismiss_fingerprint_notice' );
+
+		add_filter( 'wp_doing_ajax', '__return_true' );
+		add_filter(
+			'wp_die_handler',
+			static fn() => static function () {
+				throw new RuntimeException();
+			}
+		);
+		add_filter(
+			'wp_die_ajax_handler',
+			static fn() => static function () {
+				throw new RuntimeException();
+			}
+		);
+		add_filter(
+			'wp_die_json_handler',
+			static fn() => static function () {
+				throw new RuntimeException();
+			}
+		);
+
+		ob_start();
+		try {
+			\Fragen\Git_Updater\Lite::dismiss_client_key_fingerprint_notice();
+			$this->fail( 'Expected wp_send_json_success() to terminate the request.' );
+		} catch ( RuntimeException $e ) {
+			// wp_send_json_success() terminates through wp_die().
+			$this->addToAssertionCount( 1 );
+		} finally {
+			ob_end_clean();
+		}
+
+		$this->assertSame( '1', get_user_meta( $user, 'git_updater_lite_fingerprint_notice_dismissed', true ) );
+	}
+
+	/**
+	 * Tests that the AJAX handler rejects an invalid nonce.
+	 */
+	public function test_dismiss_handler_rejects_invalid_nonce() {
+		$user = self::factory()->user->create( array( 'role' => 'administrator' ) );
+		wp_set_current_user( $user );
+		$_POST['nonce'] = 'invalid';
+
+		add_filter( 'wp_doing_ajax', '__return_true' );
+		add_filter(
+			'wp_die_handler',
+			static fn() => static function () {
+				throw new RuntimeException();
+			}
+		);
+		add_filter(
+			'wp_die_ajax_handler',
+			static fn() => static function () {
+				throw new RuntimeException();
+			}
+		);
+		add_filter(
+			'wp_die_json_handler',
+			static fn() => static function () {
+				throw new RuntimeException();
+			}
+		);
+
+		ob_start();
+		try {
+			\Fragen\Git_Updater\Lite::dismiss_client_key_fingerprint_notice();
+			$this->fail( 'Expected the invalid nonce to terminate the request.' );
+		} catch ( RuntimeException $e ) {
+			// wp_send_json_error() terminates through wp_die().
+			$this->addToAssertionCount( 1 );
+		} finally {
+			ob_end_clean();
+		}
+
+		$this->assertSame( '', get_user_meta( $user, 'git_updater_lite_fingerprint_notice_dismissed', true ) );
 	}
 }
